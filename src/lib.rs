@@ -3317,23 +3317,33 @@ fn drop_unlinks(child: &LispVal) -> bool {
 /// heap allocation. Other values, and containers still shared elsewhere, cost
 /// one discriminant test and a few reference-count reads.
 ///
-/// Closures and environments are not covered: they still drop recursively.
+/// Closures and environments are not covered: they still drop recursively. So
+/// does a container a host holds a `Weak` to, which the worklist cannot empty.
 impl Drop for LispVal {
     #[inline]
     fn drop(&mut self) {
         match self {
             LispVal::Cons(c) => {
-                if Shared::strong_count(c) == 1 && (drop_unlinks(&c.cdr) || drop_unlinks(&c.car)) {
+                if Shared::strong_count(c) == 1
+                    && (drop_unlinks(&c.cdr) || drop_unlinks(&c.car))
+                    && Shared::weak_count(c) == 0
+                {
                     drop_iteratively(self);
                 }
             }
             LispVal::Struct(s) => {
-                if Shared::strong_count(s) == 1 && s.fields.iter().any(drop_unlinks) {
+                if Shared::strong_count(s) == 1
+                    && s.fields.iter().any(drop_unlinks)
+                    && Shared::weak_count(s) == 0
+                {
                     drop_iteratively(self);
                 }
             }
             LispVal::Error(e) => {
-                if Shared::strong_count(e) == 1 && drop_unlinks(&e.data) {
+                if Shared::strong_count(e) == 1
+                    && drop_unlinks(&e.data)
+                    && Shared::weak_count(e) == 0
+                {
                     drop_iteratively(self);
                 }
             }
@@ -3376,8 +3386,9 @@ fn drop_iteratively(value: &mut LispVal) {
     let mut pending = Pending::new();
     pending.push(std::mem::replace(value, LispVal::Nil));
     while let Some(mut next) = pending.pop() {
-        // `get_mut` is `None` when the value is shared (or weakly held):
-        // dropping it then frees nothing below it.
+        // `get_mut` is `None` when the value is shared or a host holds a
+        // `Weak` to it. `next` is then dropped as it is: `Drop` does not
+        // come back here for it, and its children start their own worklists.
         match &mut next {
             LispVal::Cons(c) => {
                 if let Some(pair) = Shared::get_mut(c) {
@@ -3418,7 +3429,7 @@ fn drop_iteratively(value: &mut LispVal) {
             }
             _ => {}
         }
-        // `next` is now empty, or was shared: dropping it does not recurse.
+        // `next` is now empty, or was left alone above.
     }
 }
 

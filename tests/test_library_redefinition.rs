@@ -31,7 +31,7 @@ fn library_functions_keep_working() {
             ("(count-if #'evenp '(1 2 4))", "2"),
             (
                 r#"(mime:headers-set '(("A" . "1") ("b" . "2")) "a" "3")"#,
-                r#"(("b" . "2") ("A" . "3"))"#,
+                r#"(("b" . "2") ("a" . "3"))"#,
             ),
             (
                 r#"(mime:headers-remove '(("A" . "1") ("b" . "2")) "a")"#,
@@ -42,7 +42,7 @@ fn library_functions_keep_working() {
                 "2",
             ),
         ] {
-            assert_eq!(eval(&env, src).to_lowercase(), want.to_lowercase(), "{src}");
+            assert_eq!(eval(&env, src), want, "{src}");
         }
     });
 }

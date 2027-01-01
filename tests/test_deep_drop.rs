@@ -155,6 +155,40 @@ fn shared_record_survives_dropping_one_owner() {
     assert_eq!(inner, record(record(LispVal::Number(7))));
 }
 
+/// A `Weak` stops the worklist from emptying a container; freeing it must
+/// still end, and free what is below it.
+#[test]
+fn weakly_held_containers_drop() {
+    fn check<T>(outer: Shared<T>, wrap: fn(Shared<T>) -> LispVal) {
+        let weak = Shared::downgrade(&outer);
+        drop(wrap(outer));
+        assert!(weak.upgrade().is_none());
+    }
+    on_small_stack(|| {
+        let child = Shared::new(StructObj::new("BOX", [record(LispVal::Nil)]));
+        let child_weak = Shared::downgrade(&child);
+        check(
+            Shared::new(StructObj::new("BOX", [LispVal::Struct(child)])),
+            LispVal::Struct,
+        );
+        assert!(child_weak.upgrade().is_none());
+        check(
+            Shared::new(ErrorObj {
+                message: String::new(),
+                data: error(LispVal::Nil),
+            }),
+            LispVal::Error,
+        );
+        check(
+            Shared::new(lamedh::ConsCell {
+                car: cons(LispVal::Nil, LispVal::Nil),
+                cdr: LispVal::Nil,
+            }),
+            LispVal::Cons,
+        );
+    });
+}
+
 #[test]
 fn lisp_built_record_chain_drops_on_small_stack() {
     on_small_stack(|| {
