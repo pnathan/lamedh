@@ -183,3 +183,19 @@ fn a_host_may_replace_a_core_function() {
         assert_eq!(eval_line("(second '(1 2))", &env), "7");
     });
 }
+
+#[test]
+fn import_of_a_module_that_exports_a_core_name_needs_the_lock_off() {
+    with_large_stack(|| {
+        let env = env_with_stdlib();
+        let out = eval_line("(import regex)", &env);
+        assert!(locked(&out, "FIND"), "{out}");
+        assert_eq!(eval_line("(find 2 '(1 2 3))", &env), "2");
+        assert_eq!(
+            eval_line("(regex:find \"b+\" \"abbc\")", &env),
+            "(\"bb\" 1 3)"
+        );
+        eval_line("(without-variable-lock (import regex))", &env);
+        assert_eq!(eval_line("(find \"b+\" \"abbc\")", &env), "(\"bb\" 1 3)");
+    });
+}

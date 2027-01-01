@@ -300,7 +300,8 @@ snapshots a module's exports into the caller's namespace.
 ### 4.8 Regex
 
 The `regex:*` module (0.3.1); names are qualified (`regex:compile`, ...)
-or brought in with `(import regex)`.
+or brought in with `(without-variable-lock (import regex))`, which replaces
+Core's `find`.
 
 ```lisp
 (let ((re (regex:compile "[0-9]+")))

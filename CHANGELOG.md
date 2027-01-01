@@ -11,7 +11,8 @@
   thousand names. They include short ones such as `count`, `get`, `put`,
   `log`, `max`, `take`, `iota`, `wrap`, `ok` and `err`, and a form that
   generates names is refused when one of them is Core: `(defrecord error ...)`
-  defines `make-error`.
+  defines `make-error`. `import` of a module that exports a Core name is
+  refused too: use `regex:find`, or `(without-variable-lock (import regex))`.
   `(without-variable-lock form...)` evaluates forms with the lock off, and
   `(setq *variable-lock* ())` turns it off for the rest of the program.
   Parameters, `let` and definitions inside them may use any name, and

@@ -230,6 +230,11 @@ $ target/debug/lamedh -s "(progn
 `(* 4 (* r r))`). `geometry:area` itself, the qualified name, was live the
 whole time; it's only the unqualified copy that needs re-importing.
 
+`import` refuses to bind a name that a Core function has while
+`*variable-lock*` is on (Chapter 7). `(import regex)` is such a case, because
+`regex` exports `find`. Call `regex:find`, or use
+`(without-variable-lock (import regex))`.
+
 `import` errors on an unknown module, or on an exported name that was
 declared but never actually defined:
 

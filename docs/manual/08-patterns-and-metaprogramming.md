@@ -479,6 +479,7 @@ character offsets, end-exclusive — the same convention as `substring`.
 
 The twelve functions are `compile`, `regex-p`, `pattern`, `escape`,
 `match-p`, `find`, `find-all`, `groups`, `named-groups`, `replace`,
-`replace-all`, and `split`. `import` them for unqualified names, or call
-them `regex:`-qualified. See the [generated reference](../generated-reference.md)
+`replace-all`, and `split`. Call them `regex:`-qualified. `(import regex)` is
+refused, because `find` is a Core function (Chapter 7); for unqualified names
+use `(without-variable-lock (import regex))`, which replaces Core's `find`. See the [generated reference](../generated-reference.md)
 for each one's full signature and semantics.
