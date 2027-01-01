@@ -184,10 +184,10 @@ fn a_redefined_macro_is_expanded_again_at_the_next_call() {
 
 #[test]
 fn an_error_while_expanding_is_signalled_by_the_call() {
-    let out = run("(def ok nil)
-         (defmacro picky () (if ok ''fine (error \"not yet\")))
+    let out = run("(def ready nil)
+         (defmacro picky () (if ready ''fine (error \"not yet\")))
          (defun f (go) (if go (picky) 'skipped))
-         (f nil) (f t) (setq ok t) (f t)");
+         (f nil) (f t) (setq ready t) (f t)");
     assert_eq!(out[3], "SKIPPED");
     assert_eq!(out[4], "Error: Error: not yet");
     assert_eq!(out[6], "FINE");

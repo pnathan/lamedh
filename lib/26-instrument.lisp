@@ -103,7 +103,7 @@ function it wraps, so a typed edition of NAME stays in service for typed
 callers (#673): their calls are not traced, as before."
   (progn
     (putp name "$keep-typed-edition" t)
-    (set name fn)))
+    (let ((*variable-lock* nil)) (set name fn))))
 
 (defun untrace (name)
   "Remove (TRACE name) instrumentation, restoring the original function."

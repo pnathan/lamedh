@@ -125,6 +125,7 @@ fn a_program_cannot_hide_work_in_a_definition() {
             ),
         ] {
             let env = world();
+            eval_line("(setq *variable-lock* ())", &env);
             eval_line(&change, &env);
             let cost = units("(defun f (x) x)", &env);
             assert!((9_000..18_300).contains(&cost), "{change}: {cost}");

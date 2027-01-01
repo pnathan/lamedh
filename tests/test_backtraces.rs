@@ -48,14 +48,14 @@ fn direct_toplevel_errors_format_unchanged() {
 fn handlers_read_last_backtrace() {
     let e = env_with_stdlib();
     eval_line("(defun deep () (car 5))", &e);
-    eval_line("(defun wrap () (+ 1 (deep)))", &e);
+    eval_line("(defun outer () (+ 1 (deep)))", &e);
     assert_eq!(
-        eval_line("(handler-case (wrap) (error (er) (last-backtrace)))", &e),
-        "(DEEP WRAP)"
+        eval_line("(handler-case (outer) (error (er) (last-backtrace)))", &e),
+        "(DEEP OUTER)"
     );
     // errorset consumes the frames the same way.
-    eval_line("(errorset '(wrap))", &e);
-    assert_eq!(eval_line("(last-backtrace)", &e), "(DEEP WRAP)");
+    eval_line("(errorset '(outer))", &e);
+    assert_eq!(eval_line("(last-backtrace)", &e), "(DEEP OUTER)");
 }
 
 #[test]

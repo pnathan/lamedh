@@ -914,13 +914,34 @@ pub(super) fn check_bindable(name: &str, context: &str) -> Result<(), LispError>
 pub(super) fn check_definable(name: &str, context: &str) -> Result<(), LispError> {
     check_bindable(name, context)?;
     if crate::environment::fence_refuses(name) {
-        return Err(locked_error(context));
+        return Err(locked_error(name, context));
     }
     Ok(())
 }
 
-/// The error for a refused write to the name a fence locks.
-pub(super) fn locked_error(context: &str) -> LispError {
+/// [`check_definable`] for a write that lands in `env`'s global namespace:
+/// also refuse a Core function while `*variable-lock*` is on (#1163).
+pub(super) fn check_redefinable(
+    env: &Environment,
+    name: &str,
+    context: &str,
+) -> Result<(), LispError> {
+    check_definable(name, context)?;
+    if env.core_locks(name) {
+        return Err(locked_error(name, context));
+    }
+    Ok(())
+}
+
+/// The error for a refused write to a name that a fence or `*variable-lock*`
+/// locks.
+pub(super) fn locked_error(name: &str, context: &str) -> LispError {
+    if !crate::environment::fence_refuses(name) {
+        return LispError::Generic(format!(
+            "{context}: {name} is a Core function and *variable-lock* is on; \
+             to redefine it, use (without-variable-lock ...)"
+        ));
+    }
     LispError::Generic(format!(
         "{context}: cannot rebind {} inside a with-fuel or with-capabilities fence",
         crate::environment::LOCKED_CHECK

@@ -1354,7 +1354,7 @@ pub(super) fn exec_step(
                     Some((depth, slot)) if env.local_set(depth, slot, &target.sym, &val) => {}
                     _ => {
                         if !Environment::try_update_sym(env, &target.sym, val.clone()) {
-                            return Err(locked_error("SETQ"));
+                            return Err(locked_error(&target.sym.borrow().name, "SETQ"));
                         }
                     }
                 }

@@ -274,3 +274,8 @@ the innermost lexical binding instead."
 (defmacro csetq (sym val)
   "Alias for CSET; set the global value of SYM to VAL."
   `(cset ,sym ,val))
+
+(defdynamic *variable-lock* t
+  "While this is not (), a program cannot redefine a Core function: a global
+DEF, DEFUN, DEFMACRO, SET or SETQ of its name is an error. Parameters and LET
+may still use the name. See WITHOUT-VARIABLE-LOCK.")

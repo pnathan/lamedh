@@ -43,3 +43,11 @@ the value of the last form. Analogous to PROGN but as an operative."
                (eval (car xs) e)
                (setq xs (cdr xs)))
              (eval (car xs) e)))))
+
+(defvau without-variable-lock (forms e)
+  "Evaluate FORMS in order with *VARIABLE-LOCK* off, so that they may redefine
+Core functions: (without-variable-lock (defun filter ...)). Library code that
+calls a redefined function gets the new one. A LET of *VARIABLE-LOCK* around a
+DEFUN is not enough: definitions inside a LET are local to it."
+  (let ((*variable-lock* nil))
+    (eval (cons 'progn forms) e)))

@@ -224,10 +224,10 @@ Note: All symbols are converted to uppercase internally.
 ### Macros
 
 ```lisp
-(defmacro when (test &rest body)
+(defmacro my-when (test &rest body)
   `(if ,test (progn ,@body) nil))
 
-(when (> 3 2)
+(my-when (> 3 2)
   (print "yes")
   "result")
 ```

@@ -22,7 +22,7 @@ fn forked_worlds_are_isolated() {
         assert!(eval_line("fork-iso-var", &b).contains("unbound variable"));
 
         // Redefining a stdlib function in A does not change B.
-        eval_line("(defun cadr (x) 'clobbered)", &a);
+        eval_line("(without-variable-lock (defun cadr (x) 'clobbered))", &a);
         assert_eq!(eval_line("(cadr '(1 2 3))", &a), "CLOBBERED");
         assert_eq!(eval_line("(cadr '(1 2 3))", &b), "2");
 
@@ -62,7 +62,8 @@ fn later_forks_see_a_clean_prototype() {
     lamedh::with_large_stack(|| {
         let a = Environment::with_stdlib();
         eval_line("(def fork-late-var 1)", &a);
-        eval_line("(defun mapcar (f l) 'broken)", &a);
+        eval_line("(without-variable-lock (defun mapcar (f l) 'broken))", &a);
+        assert_eq!(eval_line("(mapcar #'1+ '(1 2))", &a), "BROKEN");
         a.enable_feature("SHELL");
 
         let c = Environment::with_stdlib();

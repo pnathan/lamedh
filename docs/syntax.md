@@ -193,7 +193,7 @@ Quasiquote creates templates with holes filled by unquote:
 Useful for macro definitions:
 
 ```lisp
-(defmacro when (test &rest body)
+(defmacro my-when (test &rest body)
   `(if ,test (progn ,@body) nil))
 ```
 

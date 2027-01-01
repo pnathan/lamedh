@@ -1,5 +1,6 @@
 ;;; `t` and keywords are constants: no form binds or sets them.
 ;;; run-skin.py runs this file on both implementations: they must print the same.
+(setq *variable-lock* ()) ; this file redefines Core functions
 (defmacro show forms
   `(mapc (lambda (form)
            (let ((r (handler-case (eval form)

@@ -5,9 +5,16 @@
 
 mod test_helpers;
 use lamedh::{LispVal, printer};
-use test_helpers::env_with_stdlib;
+use test_helpers::env_with_stdlib as locked_env;
 
 type Env = lamedh::Shared<lamedh::environment::Environment>;
+
+/// A world whose Core functions may be redefined.
+fn env_with_stdlib() -> Env {
+    let env = locked_env();
+    run("(setq *variable-lock* ())", &env);
+    env
+}
 
 fn run(src: &str, env: &Env) -> String {
     let mut last = LispVal::Nil;

@@ -4619,7 +4619,8 @@ Grant the capability: --capability SHELL on the CLI, or (env.enable_feature \"SH
 ;;; required. Every function taking a regex also accepts a raw pattern
 ;;; string (compiled per call). Match triples are (TEXT START END) with
 ;;; character indices, end-exclusive, compatible with SUBSTRING. Call
-;;; qualified, or (import regex) to use the names unqualified.
+;;; qualified, or (without-variable-lock (import regex)) to use the names
+;;; unqualified; that replaces Core's FIND.
 
 (register-doc 'regex:compile
   (list

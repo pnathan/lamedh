@@ -99,9 +99,9 @@ part of the value, checked at the accessor:
 
 ```lisp
 (require 'condensation)
-(progn (defrecord alpha (value int64))
-                   (defrecord beta (value int64))
-                   (alpha-p (make-beta 1)))
+(progn (defrecord metre (value int64))
+                   (defrecord foot (value int64))
+                   (metre-p (make-foot 1)))
 ; => ()
 ```
 
@@ -720,6 +720,7 @@ ordinary variants, built with nothing `defvariant` doesn't already give
 you:
 
 ```lisp
+; doc-test: skip (the library's own definitions; their names are locked)
 (require 'variants)
 (defvariant (option a)
   (some (value a))

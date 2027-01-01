@@ -106,6 +106,7 @@ Defines a named function with optional docstring.
 
 **Implementation:**
 ```lisp
+; doc-test: skip (simplified; DEFUN is already defined)
 (defmacro defun (name params &rest body)
   (if (stringp (car body))
     (let ((lambda-expr (cons 'lambda (cons params (cdr body)))))

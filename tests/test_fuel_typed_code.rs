@@ -9,6 +9,7 @@ const BUDGET: u64 = 1_000_000_000;
 
 fn world(setup: &[&str]) -> Shared<Environment> {
     let env = Environment::with_stdlib();
+    run("(setq *variable-lock* ())", &env);
     for form in setup {
         run(form, &env);
     }
@@ -120,7 +121,7 @@ fn a_budget_does_not_change_results() {
             "(defun-typed (half float64) ((x float64)) (/ x 2))",
             "(defun-typed (second-of int64) ((n int64)) (fetch (make-array n) 1))",
             "(defun-typed (second-float float64) ((n int64)) (fetch (make-array n) 1))",
-            "(defun-typed (char-at char) ((s (array char)) (i int64)) (fetch s i))",
+            "(defun-typed (char-of char) ((s (array char)) (i int64)) (fetch s i))",
             "(defun-typed (same-text (array char)) ((s (array char))) s)",
             "(defun-typed (copy-text (array char)) ((s (array char)))
                (let ((out (make-array (array-length* s))))
@@ -145,7 +146,7 @@ fn a_budget_does_not_change_results() {
             "(half 5)",
             "(second-of 3)",
             "(second-float 3)",
-            "(char-at \"abc\" 1)",
+            "(char-of \"abc\" 1)",
             "(same-text \"abc\")",
             "(copy-text \"abc\")",
             // The caller's array is written through, and is the result.
@@ -189,13 +190,13 @@ fn tail_calls_of_compiled_functions_stay_tail_calls() {
     with_large_stack(|| {
         let env = world(&[
             "(defun down (n) (if (= n 0) 'done (down (- n 1))))",
-            "(defun-typed (count int64) ((n int64)) (if (= n 0) 7 (count (- n 1))))",
+            "(defun-typed (count-down int64) ((n int64)) (if (= n 0) 7 (count-down (- n 1))))",
             "(declare-typed (odd-p2 bool) ((n int64)))",
             "(defun-typed (even-p2 bool) ((n int64)) (if (= n 0) true (odd-p2 (- n 1))))",
             "(defun-typed (odd-p2 bool) ((n int64)) (if (= n 0) false (even-p2 (- n 1))))",
         ]);
         assert_eq!(metered("(down 50000)", &env).0, "DONE");
-        assert_eq!(metered("(count 50000)", &env).0, "7");
+        assert_eq!(metered("(count-down 50000)", &env).0, "7");
         assert_eq!(metered("(even-p2 50001)", &env).0, "()");
     });
 }

@@ -349,10 +349,10 @@ Macro that defines a named function. Equivalent to `(def name (lambda ...))`.
 Defines a macro. Macros transform code before evaluation.
 
 ```lisp
-(defmacro when (test &rest body)
+(defmacro my-when (test &rest body)
   `(if ,test (progn ,@body) nil))
 
-(when (> 3 2)
+(my-when (> 3 2)
   (print "yes")
   "result")
 ; Expands to: (IF (> 3 2) (PROGN (PRINT "yes") "result") NIL)
@@ -360,7 +360,7 @@ Defines a macro. Macros transform code before evaluation.
 
 **With `&rest`:**
 ```lisp
-(defmacro unless (test &rest body)
+(defmacro my-unless (test &rest body)
   `(if (not ,test) (progn ,@body) nil))
 ```
 

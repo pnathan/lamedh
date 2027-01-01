@@ -128,9 +128,11 @@ pub fn record_embedded_natives(on: bool) -> Vec<String> {
     })
 }
 
-/// True when `src` is the text of an embedded stdlib source.
-pub(crate) fn is_embedded_source(src: &str) -> bool {
-    crate::embedded_sources().any(|s| s.len() == src.len() && s == src)
+/// The file name of the embedded stdlib source whose text is `src`.
+pub(crate) fn embedded_filename(src: &str) -> Option<&'static str> {
+    crate::embedded_sources()
+        .find(|(_, s)| s.len() == src.len() && *s == src)
+        .map(|(file, _)| file)
 }
 
 /// The names `require` resolves to embedded optional modules (test support).

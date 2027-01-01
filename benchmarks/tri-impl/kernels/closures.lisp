@@ -1,7 +1,7 @@
 ;; Closures and higher-order functions: map/filter/fold with lambdas and a
 ;; captured-variable adder over a 10^4-element list, 60 rounds.
 (defun rev (l acc) (if (null l) acc (rev (cdr l) (cons (car l) acc))))
-(defun iota (n acc) (if (= n 0) acc (iota (- n 1) (cons n acc))))
+(defun iota-onto (n acc) (if (= n 0) acc (iota-onto (- n 1) (cons n acc))))
 (defun map-onto (f l acc) (if (null l) (rev acc '()) (map-onto f (cdr l) (cons (f (car l)) acc))))
 (defun filter-onto (p l acc)
   (if (null l) (rev acc '())
@@ -9,7 +9,7 @@
 (defun fold (f acc l) (if (null l) acc (fold f (f acc (car l)) (cdr l))))
 (defun make-adder (k) (lambda (x) (+ x k)))
 (defun run (reps)
-  (let ((xs (iota 10000 '())) (r 0) (tot 0))
+  (let ((xs (iota-onto 10000 '())) (r 0) (tot 0))
     (while (< r reps)
       (setq tot (+ tot
                    (fold (lambda (a b) (+ a b)) 0

@@ -130,12 +130,15 @@ fn metered_call_of_an_inlined_leaf_still_drains_tail_calls() {
         let env = Environment::with_stdlib();
         eval_all(
             "(defun-typed (small int64) ((x int64)) (+ x 1))
-             (defun-typed (wrap int64) ((x int64)) (small x))",
+             (defun-typed (outer int64) ((x int64)) (small x))",
             &env,
         )
         .unwrap();
-        assert!(!has_real_call("wrap", &env), "SMALL must inline into WRAP");
-        assert_eq!(print_of("(wrap 41)", &env), "42");
-        assert_eq!(print_of("(with-fuel 1000 (wrap 41))", &env), "42");
+        assert!(
+            !has_real_call("outer", &env),
+            "SMALL must inline into OUTER"
+        );
+        assert_eq!(print_of("(outer 41)", &env), "42");
+        assert_eq!(print_of("(with-fuel 1000 (outer 41))", &env), "42");
     });
 }

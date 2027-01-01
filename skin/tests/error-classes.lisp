@@ -1,6 +1,7 @@
 ;;; Error classes (#815, KERNEL.md Part VIII): what ERROR-CLASS gives, and clauses
 ;;; that name a class. run-skin.py runs this file on both implementations: they
 ;;; must print the same.
+(setq *variable-lock* ()) ; this file redefines Core functions
 (defmacro show (form)
   `(progn (princ (prin1-to-string ',form)) (princ " => ")
           (print (handler-case ,form (t (c) (list 'error (error-class c) (error-message c)))))))

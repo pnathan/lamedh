@@ -1,6 +1,7 @@
 ;;; When macro calls are expanded (#814). `skin/lamedh` and the Rust host print
 ;;; the same. The cases are those of tests/test_macro_expansion_time.rs.
 
+(setq *variable-lock* ()) ; this file redefines Core functions
 (def ticks 0)
 (defmacro tick () (progn (setq ticks (+ ticks 1)) ticks))
 (defdynamic *dyn* 0)

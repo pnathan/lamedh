@@ -1059,6 +1059,9 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             // Taken before the value is evaluated so a failed
                             // def never leaves the marker set.
                             let keep_edition = take_keep_typed_edition(s);
+                            if env.is_root_frame() {
+                                check_redefinable(env, &name, "DEF")?;
+                            }
                             let v = interp(&args[1], env)?;
                             if args.len() == 3 {
                                 if let LispVal::String(doc) = &args[2] {
@@ -1107,7 +1110,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         };
 
                         let name = symbol.borrow().name.clone();
-                        if let Err(e) = check_bindable(&name, "DEFDYNAMIC") {
+                        if let Err(e) = check_redefinable(env, &name, "DEFDYNAMIC") {
                             return Ok(TcoStep::Done(Err(e)));
                         }
 
@@ -1319,9 +1322,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             }
                             if let LispVal::Symbol(s) = &def_pair[0] {
                                 let name = s.borrow().name.clone();
-                                if let Err(e) = check_definable(&name, "DEFINE") {
-                                    return Ok(TcoStep::Done(Err(e)));
-                                }
+                                check_global(env, &name, "DEFINE")?;
                                 // Quoted definitions are data, so new code
                                 // each time: not expanded, not paid for.
                                 let v = if quoted {
@@ -1353,9 +1354,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                             )))));
                         }
                         if let LispVal::Symbol(name_sym) = &args[0] {
-                            if let Err(e) = check_definable(&name_sym.borrow().name, form_name) {
-                                return Ok(TcoStep::Done(Err(e)));
-                            }
+                            check_global(env, &name_sym.borrow().name, form_name)?;
                             let params = &args[1];
                             let mut body_idx = 2;
                             let mut docstring: Option<LispVal> = None;
@@ -1521,7 +1520,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // membrane. This is how the typed subset "lands" in the
                         // running language.
                         let form = LispVal::cons(first.clone(), rest.clone());
-                        check_definable_head(rest, "DEFUN-TYPED")?;
+                        check_definable_head(rest, env, "DEFUN-TYPED")?;
                         charge_kernel_fuel_n(DEFINITION_PRICE)?;
                         // The types are checked at every evaluation.
                         prices::charge_tree(&form)?;
@@ -1691,6 +1690,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // set-NAME-FIELD), so structs are usable from untyped Lisp.
                         let form = LispVal::cons(first.clone(), rest.clone());
                         prices::charge_tree(&form)?;
+                        check_struct_names(rest, env)?;
                         match env.jit_define_struct(&form) {
                             Ok(names) => {
                                 super::metered::record_struct(&names, env);
@@ -1709,7 +1709,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                         // recursion). Installs the same membrane entry; calling it
                         // before the body is defined returns a clean error.
                         let form = LispVal::cons(first.clone(), rest.clone());
-                        check_definable_head(rest, "DECLARE-TYPED")?;
+                        check_definable_head(rest, env, "DECLARE-TYPED")?;
                         prices::charge_tree(&form)?;
                         match env.jit_declare(&form) {
                             Ok(name) => {
@@ -1776,7 +1776,7 @@ pub(super) fn eval_step(val: &LispVal, env: &Shared<Environment>) -> Result<TcoS
                                 // twin minted from the name (issue #285).
                                 prices::variable(s, env)?;
                                 if !Environment::try_update_sym(env, s, v.clone()) {
-                                    return Ok(TcoStep::Done(Err(locked_error("SETQ"))));
+                                    return Ok(TcoStep::Done(Err(locked_error(&var_name, "SETQ"))));
                                 }
                                 last_val = v;
                             } else {
@@ -2320,9 +2320,45 @@ fn invalidate_call_graph(name: &str, env: &Shared<Environment>) {
     crate::environment::note_global_write();
 }
 
-/// [`check_definable`] for the name a typed definition form starts with:
+/// Check a definition of `name` in `env`: global only in the root frame,
+/// since a definition inside a `let` or a function body is local to it.
+fn check_global(env: &Environment, name: &str, context: &str) -> Result<(), LispError> {
+    if env.is_root_frame() {
+        check_redefinable(env, name, context)
+    } else {
+        check_definable(name, context)
+    }
+}
+
+/// Refuse a `(defstruct-typed Name (field type)...)` that would define a
+/// locked name, before anything is registered. A malformed form is left to its
+/// own parser.
+fn check_struct_names(rest: &LispVal, env: &Environment) -> Result<(), LispError> {
+    let items = list_to_vec_ctx(rest, "DEFSTRUCT-TYPED")?;
+    let Some((LispVal::Symbol(name), fields)) = items.split_first() else {
+        return Ok(());
+    };
+    let name = &name.borrow().name;
+    let refuse_locked = |generated: String| match env.core_locks(&generated) {
+        true => Err(locked_error(&generated, "DEFSTRUCT-TYPED")),
+        false => Ok(()),
+    };
+    refuse_locked(format!("MAKE-{name}"))?;
+    for field in fields {
+        if let LispVal::Cons(cell) = field
+            && let LispVal::Symbol(field) = &cell.car
+        {
+            let accessor = format!("{name}-{}", field.borrow().name);
+            refuse_locked(format!("SET-{accessor}"))?;
+            refuse_locked(accessor)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`check_redefinable`] for the name a typed definition form starts with:
 /// `name` or `(name type)`. A malformed form is left to its own parser.
-fn check_definable_head(rest: &LispVal, context: &str) -> Result<(), LispError> {
+fn check_definable_head(rest: &LispVal, env: &Environment, context: &str) -> Result<(), LispError> {
     let LispVal::Cons(cell) = rest else {
         return Ok(());
     };
@@ -2331,7 +2367,7 @@ fn check_definable_head(rest: &LispVal, context: &str) -> Result<(), LispError> 
         other => other,
     };
     match name {
-        LispVal::Symbol(s) => check_definable(&s.borrow().name, context),
+        LispVal::Symbol(s) => check_redefinable(env, &s.borrow().name, context),
         _ => Ok(()),
     }
 }
@@ -2355,7 +2391,7 @@ pub(super) fn eval_defun_star(
         }
     };
     let name = name_sym.borrow().name.clone();
-    check_definable(&name, "DEFUN*")?;
+    check_redefinable(env, &name, "DEFUN*")?;
     // One more for the cons of the operator, and the size of the rest, as the
     // types are checked at every evaluation.
     charge_kernel_fuel_n(DEFINITION_PRICE + 1)?;
