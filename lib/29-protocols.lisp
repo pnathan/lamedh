@@ -123,6 +123,8 @@ fn-first protocols like MAP dispatch on 1; the default is 0."
          (idx (if dispatch-section (cadr dispatch-section) 0))
          ;; errorset-wrapped: (value) when bound, () when not.
          (prior (errorset name)))
+    ;; Before any table changes: an error if NAME is a locked Core function.
+    (if prior (set name (car prior)) ())
     (sethash $protocol-instances name ())
     (sethash $protocol-dispatch name idx)
     (declare-protocol-dispatch! name idx)

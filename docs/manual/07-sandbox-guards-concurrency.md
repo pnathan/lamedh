@@ -436,7 +436,10 @@ is called outside the fence, where nothing masks `SHELL`:
 (greet 'ada)            ; => (MAY-USE-SHELL? T)
 ```
 
-One name is locked. Inside a `with-fuel` or `with-capabilities` fence, every
+(A Core function takes `without-variable-lock`, which fenced code may use too;
+see below.)
+
+A fence itself locks one name. Inside a `with-fuel` or `with-capabilities` fence, every
 form that would rebind `require-capability` signals an error, so the check that
 module code places in front of its own operations stays the kernel's:
 
@@ -452,6 +455,42 @@ The lock covers the check, not the functions around it. Fenced code can still
 replace the function that calls `require-capability`, and it can register a
 custom capability, as any code can. The lock is part of the Rust host; other
 hosts define `require-capability` in Lisp and do not lock it.
+
+### Core functions are locked
+
+Library code finds the functions it calls by their global names, so a program
+that redefines one of them changes the library too. While the dynamic variable
+`*variable-lock*` is not `()`, which is how a program starts, redefining a Core
+function is an error:
+
+```lisp
+(handler-case (defun filter (lst pred) 'mine)
+  (error (e) (error-message e)))
+; => "DEF: FILTER is a Core function and *variable-lock* is on; to redefine it, use (without-variable-lock ...)"
+```
+
+The Core functions are the builtins, the special forms and the functions that
+the Prelude, `condensation`, `modules`, `variants` and `types` define. Only
+their global definitions are locked. A parameter or a `let` may use any name,
+and `definstance` still adds cases to a protocol such as `filter`:
+
+```lisp
+(let ((filter 3) (count 4)) (+ filter count))   ; => 7
+```
+
+To redefine one on purpose, put the definitions in `without-variable-lock`:
+
+```lisp
+(without-variable-lock
+  (defun second (xs) (list 'mine (car (cdr xs)))))
+(second '(1 2 3))        ; => (MINE 2)
+```
+
+Binding the variable with `let` around a `defun` does not do this, because a
+definition inside a `let` is local to it. `(setq *variable-lock* ())` turns the
+lock off for the rest of the program. Any code can do either, so the lock
+guards against accidents and is not a security boundary. Each `spawn`ed world
+starts with its own lock on. Only the Rust host enforces the lock.
 
 So use a fence to limit code you trust not to attack you, such as your own
 helpers or a program with a possible infinite loop. **Run untrusted code with

@@ -670,12 +670,16 @@ strict membrane, and a guard built over that would fall back to an error."
                               (cons (car m) (handler-case (eval (car m) e)
                                               (error (err) nil))))
                             members)))
-        (mapc (lambda (m)
-                (handler-case (eval (island-declare-typed-form m) e)
-                  (error (err) nil)))
-              members)
-        (mapcar (lambda (m) (island-install-one! m e mode (cdr (assoc (car m) origs))))
-                members))))
+        ;; Recompiling a Core function with its own body is not a
+        ;; redefinition, so the lock does not apply.
+        (let ((*variable-lock* nil))
+          (mapc (lambda (m)
+                  (handler-case (eval (island-declare-typed-form m) e)
+                    (error (err) nil)))
+                members)
+          (mapcar (lambda (m)
+                    (island-install-one! m e mode (cdr (assoc (car m) origs))))
+                  members)))))
 
 (defvau island-install! (x e)
   "Hand ISLAND to the host kernel and read its verdict back, member by member.

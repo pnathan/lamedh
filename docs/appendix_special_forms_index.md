@@ -110,7 +110,7 @@ Define an fexpr (unevaluated args).
 Define a macro.
 
 ```lisp
-(defmacro when (test &rest body)
+(defmacro my-when (test &rest body)
   `(if ,test (progn ,@body) nil))
 ```
 

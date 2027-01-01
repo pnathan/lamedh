@@ -38,14 +38,14 @@ const KERNELS: &[(&str, &str, &str)] = &[
     ),
     // the fault is in a callee; the caller's loop must stop too
     (
-        "get",
+        "get-at",
         "((a (array int64)) (i int64)) int64",
         "(let ((x (aref a i)) (y (+ i 1)) (z (- i 1))) (if (> x 1000) (+ x y z (* x y) (* y z) (* x z)) (+ x (* 0 y z))))",
     ),
     (
         "outer",
         "((a (array int64))) int64",
-        "(let ((i 0)) (while (< (get a i) 100) (setq i (+ i 1))) i)",
+        "(let ((i 0)) (while (< (get-at a i) 100) (setq i (+ i 1))) i)",
     ),
 ];
 
@@ -55,14 +55,14 @@ fn env() -> lamedh::Shared<lamedh::environment::Environment> {
         let (params, ret) = sig.rsplit_once(") ").unwrap();
         let typed = format!("(defun* {name} {params}) {ret} {body})");
         assert!(!eval_line(&typed, &e).contains("rror"), "{typed}");
-        // The interpreted twin calls the interpreted `get`.
+        // The interpreted twin calls the interpreted `get-at`.
         let plain_params: Vec<&str> = params
             .trim_start_matches('(')
             .split(") (")
             .map(|p| p.trim_start_matches('(').split(' ').next().unwrap())
             .collect();
         let ibody = body
-            .replace("(get ", "(get-i ")
+            .replace("(get-at ", "(get-at-i ")
             .replace("(tscan ", "(tscan-i ");
         let interp = format!(
             "(defun {name}-i ({}) (declare (no-compile)) {ibody})",

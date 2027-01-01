@@ -339,7 +339,8 @@ For closer Lisp 1.5 compatibility:
 ```lisp
 ;; Define traditional names
 (def get getp)
-(def put putp)
+(without-variable-lock   ; PUT is a Core function
+  (def put putp))
 
 ;; But note: scoping is still lexical
 ```

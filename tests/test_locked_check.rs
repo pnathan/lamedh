@@ -115,6 +115,7 @@ fn a_first_call_specialization_does_not_reach_compiled_callers() {
     with_large_stack(|| {
         let env = world();
         for form in [
+            "(setq *variable-lock* ())",
             "(def old require-capability)",
             "(defun require-capability (a) (aref a 0))",
             "(def spec require-capability)",
@@ -160,7 +161,9 @@ fn the_check_calls_no_function_that_fenced_code_can_rebind() {
             "feature-enabled-p",
         ] {
             let env = world();
-            let src = format!("(with-capabilities '() (set '{name} (lambda (a b) (list 'DB))))");
+            let src = format!(
+                "(with-capabilities '() (without-variable-lock (set '{name} (lambda (a b) (list 'DB)))))"
+            );
             run(&env, &src).expect("other names stay writable");
             assert_check_intact(&env, &src);
         }
@@ -187,7 +190,11 @@ fn a_local_variable_may_still_have_the_name() {
 fn outside_every_fence_the_name_can_be_redefined() {
     with_large_stack(|| {
         let env = world();
-        run(&env, "(defun require-capability (c) 'mine)").expect("redefine");
+        run(
+            &env,
+            "(without-variable-lock (defun require-capability (c) 'mine))",
+        )
+        .expect("redefine");
         assert_eq!(
             run(&env, "(require-capability 'NOPE)"),
             Ok("MINE".to_string())

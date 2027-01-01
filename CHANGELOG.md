@@ -1,5 +1,28 @@
 # v0.6.0 — unreleased
 
+- **Breaking: a program can no longer redefine a Core function unless it turns
+  `*variable-lock*` off (#1163).** A global `def`, `defun`, `defun*`,
+  `defun-typed`, `declare-typed`, `defstruct-typed`, `define`, `defmacro`, `defexpr`,
+  `defdynamic`, `set` or `setq` of a Core name is now an error that names the
+  lock. Before, the definition took effect inside the library too: a
+  program's own `filter` broke `http:serve`, `remove-if` and `defrecord`.
+  The Core functions are the builtins, the special forms and the functions of
+  `CORE_FILES` (the Prelude, records, modules, variants, types, protocols), about a
+  thousand names. They include short ones such as `count`, `get`, `put`,
+  `log`, `max`, `take`, `iota`, `wrap`, `ok` and `err`, and a form that
+  generates names is refused when one of them is Core: `(defrecord error ...)`
+  defines `make-error`.
+  `(without-variable-lock form...)` evaluates forms with the lock off, and
+  `(setq *variable-lock* ())` turns it off for the rest of the program.
+  Parameters, `let` and definitions inside them may use any name, and
+  `definstance` still extends the library's protocols. Variables are not
+  locked, nor are the functions of other libraries. A world without a Prelude
+  (`--naked`, `Environment::naked`) has no lock. The lock guards against
+  accidents; it is not a security boundary. Rust embedders:
+  `Environment::set` and `register_fn` are not checked, and `Symbol` gains
+  `is_core`. The Lean, SBCL and assembly hosts define the variable but do not
+  enforce it yet.
+
 - **Breaking: a byte is a `u8`, not a character (#818).** Every operation that
   produces bytes now returns a dense `u8` array (`LispVal::TypedArray` with
   element type `u8`) instead of an ordinary array of
@@ -360,8 +383,8 @@
   canonical-symbol path is unchanged, and roots in a different namespace
   still take their own guard. No observable change.
 
-- Redefining a standard form (a builtin operator or a special-form name) now
-  prints a warning on stderr: `Redefining standard forms will cause surprising
+- Redefining a standard form (a builtin operator or a special-form name) with
+  `*variable-lock*` off now prints a warning on stderr: `Redefining standard forms will cause surprising
   and probably buggy behavior`. The definition still takes effect. `optimize`
   assumes these names keep their meaning while the form runs; that defect stays
   open (#1116).

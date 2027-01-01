@@ -135,7 +135,7 @@ fn protocol_instance_added_after_definition_still_matches() {
 fn record_named_error_does_not_change_match_all_rule() {
     let setup = format!(
         "{RECORDS}
-(defrecord error (msg string))"
+(without-variable-lock (defrecord error (msg string)))"
     );
     let out = same_both(
         &setup,
@@ -401,7 +401,7 @@ fn a_failing_protocol_test_does_not_disturb_the_error() {
         "(defprotocol show \"doc\")
          (defun $hc-inner-frame () (error \"the original\"))
          (defun $hc-bad (c h) (car 5))
-         (def $condition-implements-p $hc-bad)",
+         (without-variable-lock (def $condition-implements-p $hc-bad))",
         &env,
     )
     .unwrap();
@@ -425,7 +425,7 @@ fn fuel_exhaustion_in_a_protocol_test_leaves_the_handler_case() {
     eval_all(
         "(defprotocol show \"doc\")
          (defun $hc-spin (c h) (while t nil))
-         (def $condition-implements-p $hc-spin)",
+         (without-variable-lock (def $condition-implements-p $hc-spin))",
         &env,
     )
     .unwrap();

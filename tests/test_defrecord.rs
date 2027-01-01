@@ -104,10 +104,10 @@ fn records_are_distinguishable_by_brand() {
     let e = env();
     // Two records with the same field shape stay distinct by brand (the
     // predicate discriminates), while both flow through a shared row.
-    eval_line("(defrecord alpha (value int64))", &e);
+    eval_line("(defrecord first-kind (value int64))", &e);
     eval_line("(defrecord beta (value int64))", &e);
-    assert_eq!(eval_line("(alpha-p (make-beta 1))", &e), "()");
-    assert_eq!(eval_line("(worth (make-alpha 3))", &e), "3");
+    assert_eq!(eval_line("(first-kind-p (make-beta 1))", &e), "()");
+    assert_eq!(eval_line("(worth (make-first-kind 3))", &e), "3");
     assert_eq!(eval_line("(worth (make-beta 4))", &e), "4");
 }
 

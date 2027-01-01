@@ -651,10 +651,10 @@ Create a macro. Arguments are received unevaluated; the body must return a
 Lisp form which is then evaluated in the caller's environment.
 
 ```lisp
-(defmacro when (test &rest body)
+(defmacro my-when (test &rest body)
   `(if ,test (progn ,@body) nil))
 
-(defmacro while (test &rest body)
+(defmacro my-while (test &rest body)
   `(prog ()
      loop
      (if (not ,test) (return nil) nil)

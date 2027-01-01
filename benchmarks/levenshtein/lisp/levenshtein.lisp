@@ -1,6 +1,8 @@
 ;;; Levenshtein distance benchmark for lamedh
 ;;; Calculates edit distance between strings
 
+(setq *variable-lock* ())  ; this file redefines Core functions
+
 (defun string-length* (str)
   "Calculate length of a string"
   (cond

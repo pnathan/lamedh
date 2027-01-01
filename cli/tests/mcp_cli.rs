@@ -325,7 +325,7 @@ fn unwind_protect_cleanup_runs_on_fuel_exhaustion() {
         &["--fuel", "500000"],
         &[eval_req(
             1,
-            "(progn (def log nil) (handler-case (with-fuel 400 (unwind-protect (while t nil) (setq log 'cleaned))) (error (e) log)))",
+            "(progn (def trail nil) (handler-case (with-fuel 400 (unwind-protect (while t nil) (setq trail 'cleaned))) (error (e) trail)))",
         )],
     );
     let resp = by_id(&responses, 1);
@@ -381,7 +381,7 @@ fn symbol_tools_evaluate_nothing_and_stay_fenced() {
             call(3, "doc", "car ; comment\n (while t 1)"),
             eval_req(
                 4,
-                "(progn (defun help-symbol (s) (while t 1)) (defun why-not-typed (s) (exit 7)))",
+                "(without-variable-lock (defun help-symbol (s) (while t 1)) (defun why-not-typed (s) (exit 7)))",
             ),
             call(5, "doc", "car"),
             call(6, "introspect", "car"),

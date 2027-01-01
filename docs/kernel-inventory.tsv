@@ -14,7 +14,7 @@ atom	prelude	core	7
 car	prelude	core	46
 cdr	prelude	core	44
 concat	prelude	core	28
-cons	prelude	core	39
+cons	prelude	core	40
 eq	prelude	core	37
 error	prelude	core	27
 error-class	prelude	core	1

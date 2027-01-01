@@ -117,7 +117,8 @@ fn an_instance_does_not_change_the_verdict_on_other_types() {
 fn a_program_may_take_the_names_for_itself() {
     let env = world();
     eval_all(
-        "(defun condition-message (c) (concat \"mine \" (princ-to-string c)))
+        "(setq *variable-lock* ())
+         (defun condition-message (c) (concat \"mine \" (princ-to-string c)))
          (definstance condition-message ((c plain)) string (concat \"plain\" \"\"))",
         &env,
     )
@@ -131,7 +132,10 @@ fn a_program_may_take_the_names_for_itself() {
     );
 
     let env = world();
-    eval_line("(defprotocol condition-message \"again\")", &env);
+    eval_line(
+        "(without-variable-lock (defprotocol condition-message \"again\"))",
+        &env,
+    );
     assert_eq!(
         eval_line("(condition-message (make-error \"m\"))", &env),
         "\"m\""

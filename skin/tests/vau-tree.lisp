@@ -1,5 +1,6 @@
 ;;; Parameter trees of VAU (#776). Every line of output must be the
 ;;; reference's (conformance/ports/run-skin.py).
+(setq *variable-lock* ()) ; this file redefines Core functions
 (defmacro $t (f)
   `(progn (prin1 ',f) (princ " => ")
           (print (handler-case ,f (error (c) (list 'error (error-message c)))))))

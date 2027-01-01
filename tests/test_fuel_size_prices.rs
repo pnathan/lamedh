@@ -25,7 +25,7 @@ fn world() -> Shared<Environment> {
         "(def f32s (typed-array 100 'float32))",
         "(def tab (let ((h (make-hash-table))) (sethash h 'a 1) (sethash h '(1 2) 2) h))",
         "(def bytes (string->utf8* s33))",
-        "(def err (make-error s33 '(1 2)))",
+        "(def caught (make-error s33 '(1 2)))",
         "(def re (regex-compile* \"ab\"))",
         "(defrecord pt (x any) (y any))",
         "(def p1 (make-pt 1 '(2)))",
@@ -144,7 +144,7 @@ fn comparing() {
         ("(eq f1 f1)", 1 + 1),
         // The bodies are `(car x)`, two conses each.
         ("(eq f1 f2)", 1 + 1 + 2),
-        ("(eq err err)", 0),
+        ("(eq caught caught)", 0),
     ]);
 }
 
@@ -160,7 +160,7 @@ fn text() {
         ("(make-error s33)", 0),
         // One cons and `(12)`.
         ("(make-error '(12))", 1 + 1),
-        ("(error-message err)", 2),
+        ("(error-message caught)", 2),
         ("(string->utf8* s33)", 33),
         ("(utf8->string* bytes)", 33),
         ("(string-upcase* s33)", 4),

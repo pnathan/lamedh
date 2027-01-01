@@ -32,7 +32,7 @@
 (defun c255 (x) (truncate (max 0.0 (min 255.0 x))))
 
 ;; T iff FN reached native code (explain-compile's TIER is COMPILED).
-(defun compiled-p (fn)
+(defun native-p (fn)
   (equal (cdr (assoc 'tier (explain-compile fn))) 'compiled))
 
 (defun fg (r g b)
@@ -291,9 +291,9 @@
                (= (length probe) 3)
                (<= 0 (c255 (car probe)) 255)
                (equal (pal 0.0) (list 4.0 3.0 18.0))
-               (compiled-p 'fbm) (compiled-p 'noise2) (compiled-p 'hash2)
-               (compiled-p 'star-glow) (compiled-p 'clamp01) (compiled-p 'lerp)
-               (compiled-p 'fold-checksums))
+               (native-p 'fbm) (native-p 'noise2) (native-p 'hash2)
+               (native-p 'star-glow) (native-p 'clamp01) (native-p 'lerp)
+               (native-p 'fold-checksums))
           ()
           (error "lamed-nebula self-check failed")))))
 

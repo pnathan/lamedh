@@ -22,7 +22,7 @@ fn forked_worlds_are_isolated() {
         assert!(eval_line("fork-iso-var", &b).contains("unbound variable"));
 
         // Redefining a stdlib function in A does not change B.
-        eval_line("(defun cadr (x) 'clobbered)", &a);
+        eval_line("(without-variable-lock (defun cadr (x) 'clobbered))", &a);
         assert_eq!(eval_line("(cadr '(1 2 3))", &a), "CLOBBERED");
         assert_eq!(eval_line("(cadr '(1 2 3))", &b), "2");
 

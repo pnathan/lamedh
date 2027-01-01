@@ -608,7 +608,7 @@ fn apply_unpriced(
                     )));
                 };
                 let name = s.borrow().name.clone();
-                crate::evaluator::core::check_definable(&name, "SET")?;
+                crate::evaluator::core::check_redefinable(env, &name, "SET")?;
                 let (old, interned_here) = env.global_set_symbol(s, args[1].clone());
                 // Rebinding a typed name retires its typed edition (#673);
                 // a gensym target has no typed edition to retire.

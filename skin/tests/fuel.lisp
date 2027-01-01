@@ -1,6 +1,7 @@
 ;; The step budget (docs/fuel.md, #809). `run-skin.py` runs this file on Lean and
 ;; on the Rust reference and compares the output.
 
+(setq *variable-lock* ()) ; this file redefines Core functions
 (defmacro $t (form)
   (list 'print (list 'list (list 'quote form) :read
     (list 'handler-case form (list 'error '(e) (list 'list ''error '(error-message e)))))))

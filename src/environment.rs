@@ -139,6 +139,69 @@ fn fence_locks(sym: &Symbol) -> bool {
     sym.value.is_some() && fence_refuses(&sym.name)
 }
 
+/// The dynamic variable that locks the Core functions while it is not `()`.
+pub(crate) const VARIABLE_LOCK: &str = "*VARIABLE-LOCK*";
+
+/// Marks the Core functions of a world while its embedded files load.
+///
+/// A Core function is a name that holds a function when a file of
+/// [`crate::CORE_FILES`] has loaded, except one that a file outside that list
+/// defined first: `with_stdlib` interleaves the two kinds.
+pub(crate) struct CoreNames<'a> {
+    env: &'a Shared<Environment>,
+    /// Ids of the functions that other libraries or the program defined.
+    others: std::collections::HashSet<u32>,
+}
+
+impl<'a> CoreNames<'a> {
+    pub(crate) fn new(env: &'a Shared<Environment>) -> Self {
+        let mut names = CoreNames {
+            env,
+            others: std::collections::HashSet::new(),
+        };
+        // What is not marked yet is not Core, except the kernel's builtins
+        // when the first file is about to load.
+        let first = env.global_value(VARIABLE_LOCK).is_none();
+        names.sweep(|v| !(first && matches!(v, LispVal::Builtin(_))), false);
+        names
+    }
+
+    /// The embedded `file` has just loaded.
+    pub(crate) fn loaded(&mut self, file: &str) {
+        self.sweep(is_function, crate::CORE_FILES.contains(&file));
+    }
+
+    /// Record the unmarked functions whose value `which` accepts: as Core, or
+    /// as someone else's.
+    fn sweep(&mut self, which: impl Fn(&LispVal) -> bool, core: bool) {
+        for sym in self.env.shared.symbols.borrow().symbols.values() {
+            let mut s = sym.borrow_mut();
+            if s.is_core || !s.value.as_ref().is_some_and(|v| is_function(v) && which(v)) {
+                continue;
+            }
+            if !core {
+                self.others.insert(s.id);
+            } else if !self.others.contains(&s.id) {
+                s.is_core = true;
+            }
+        }
+    }
+}
+
+fn is_function(v: &LispVal) -> bool {
+    matches!(
+        v,
+        LispVal::Lambda(_)
+            | LispVal::Native(_)
+            | LispVal::Builtin(_)
+            | LispVal::Fexpr(_)
+            | LispVal::Macro(_)
+            | LispVal::Vau(_)
+            | LispVal::Wrapped(_)
+            | LispVal::Unwrapped(_)
+    )
+}
+
 /// Warn when a global write replaces a standard form: a builtin operator, or
 /// any value given to a special form's name (#1116). `OPTIMIZE` assumes these
 /// keep their meaning. The write itself still happens.
@@ -311,6 +374,7 @@ impl SymbolTable {
             is_dynamic: false,
             proclaimed_at: 0,
             special_form: None, // gensym names are never special forms
+            is_core: false,
         }));
         self.by_id.push(symbol.clone());
         symbol
@@ -427,6 +491,7 @@ impl SymbolTable {
             is_dynamic: false,
             proclaimed_at: 0,
             special_form,
+            is_core: special_form.is_some(),
             id,
             name: name.to_string(),
             plist: OrderedMap::new(),
@@ -2648,6 +2713,21 @@ impl Environment {
         sym.borrow().value.clone()
     }
 
+    /// Must a program's definition of `name` be refused now? `name` is a Core
+    /// function (or special form) and `*variable-lock*` is on (#1163). A world
+    /// without the variable, such as [`Environment::naked`], locks nothing,
+    /// and the embedded libraries may wrap what an earlier one defined. Host
+    /// code that writes through [`Environment::set`] is not asked.
+    pub(crate) fn core_locks(&self, name: &str) -> bool {
+        let is_core = |s: Shared<SharedCell<Symbol>>| s.borrow().is_core;
+        let found = self.shared.symbols.borrow().get_symbol(name);
+        found.is_some_and(is_core)
+            && self
+                .global_value(VARIABLE_LOCK)
+                .is_some_and(|v| v.is_truthy())
+            && !crate::boot::in_embedded_load()
+    }
+
     /// Write a global binding into the symbol value cell, by name. A name the
     /// current fence locks ([`fence_locks`]) keeps its value.
     pub(crate) fn global_set(&self, name: &str, val: LispVal) {
@@ -3899,7 +3979,9 @@ impl Environment {
         loop {
             if current_env.is_root() {
                 if canon.borrow().value.is_some() {
-                    if fence_locks(&canon.borrow()) {
+                    if fence_locks(&canon.borrow())
+                        || (canon.borrow().is_core && env.core_locks(&canon.borrow().name))
+                    {
                         return false;
                     }
                     warn_if_standard(&canon.borrow(), &val);
@@ -3938,17 +4020,7 @@ impl Environment {
         old: Option<LispVal>,
     ) {
         if let Some(old) = old
-            && matches!(
-                old,
-                LispVal::Lambda(_)
-                    | LispVal::Native(_)
-                    | LispVal::Builtin(_)
-                    | LispVal::Fexpr(_)
-                    | LispVal::Macro(_)
-                    | LispVal::Vau(_)
-                    | LispVal::Wrapped(_)
-                    | LispVal::Unwrapped(_)
-            )
+            && is_function(&old)
         {
             let (name, new) = {
                 let c = canon.borrow();
@@ -5030,7 +5102,7 @@ mod worldfork {
             if let Some(hit) = self.symbols.get(&key) {
                 return Ok(hit.clone());
             }
-            let (name, id, is_keyword, is_dynamic, proclaimed_at, special_form) = {
+            let (name, id, is_keyword, is_dynamic, proclaimed_at, special_form, is_core) = {
                 let s = old.borrow();
                 (
                     s.name.clone(),
@@ -5039,6 +5111,7 @@ mod worldfork {
                     s.is_dynamic,
                     s.proclaimed_at,
                     s.special_form,
+                    s.is_core,
                 )
             };
             let new_sym = Shared::new(SharedCell::new(Symbol {
@@ -5050,6 +5123,7 @@ mod worldfork {
                 is_dynamic,
                 proclaimed_at,
                 special_form,
+                is_core,
             }));
             // Memoize BEFORE filling value/plist: the value can contain a
             // closure whose body references this very symbol.

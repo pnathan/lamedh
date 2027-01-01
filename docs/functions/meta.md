@@ -93,10 +93,10 @@ Calls a function with the given arguments.
 Expands a macro form (one level).
 
 ```lisp
-(defmacro when (test &rest body)
+(defmacro my-when (test &rest body)
   `(if ,test (progn ,@body) nil))
 
-(macroexpand '(when (> x 0) (print x) x))
+(macroexpand '(my-when (> x 0) (print x) x))
 ; => (IF (> X 0) (PROGN (PRINT X) X) NIL)
 ```
 
@@ -285,12 +285,12 @@ Returns a hash table of current bindings.
 ### Basic Macro
 
 ```lisp
-(defmacro unless (test &rest body)
+(defmacro my-unless (test &rest body)
   `(if (not ,test)
        (progn ,@body)
        nil))
 
-(unless (> 1 2)
+(my-unless (> 1 2)
   (print "1 is not greater than 2"))
 ```
 

@@ -501,9 +501,9 @@ first, no arrows. It works after `handler-case`:
 
 ```lisp
 (defun deep () (car 5))
-(defun wrap () (+ 1 (deep)))
-(handler-case (wrap) (error (er) (last-backtrace)))
-; => (DEEP WRAP)
+(defun outer () (+ 1 (deep)))
+(handler-case (outer) (error (er) (last-backtrace)))
+; => (DEEP OUTER)
 ```
 
 and after `errorset`, which is otherwise mute about *why* it failed
@@ -512,9 +512,9 @@ and after `errorset`, which is otherwise mute about *why* it failed
 
 ```lisp
 (defun deep () (car 5))
-(defun wrap () (+ 1 (deep)))
-(errorset '(wrap))      ; => ()
-(last-backtrace)         ; => (DEEP WRAP)
+(defun outer () (+ 1 (deep)))
+(errorset '(outer))      ; => ()
+(last-backtrace)         ; => (DEEP OUTER)
 ```
 
 `(last-backtrace)` reflects the most recently *caught* error; a caught

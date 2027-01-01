@@ -277,17 +277,17 @@ fn comparing_deep_data_at_the_end_of_the_stack_does_not_abort() {
 (setq x (mk 200000 1)) (setq y (mk 200000 1)) (setq z (mk 200000 2))
 (setq r nil) (setq q nil)
 (dotimes (i 200000) (setq r (some r)) (setq q (some q)))
-(setq count 0) (setq answers nil)
+(setq tries 0) (setq answers nil)
 (defun d () (declare (no-compile))
   (handler-case (d)
     (resource-exhausted (e)
-      (progn (setq count (+ count 1))
-             (if (member count '(1 20 400 3000))
+      (progn (setq tries (+ tries 1))
+             (if (member tries '(1 20 400 3000))
                  (handler-case (setq answers (cons (if {call} t nil) answers))
                    (resource-exhausted (f) nil))
                  nil)
              (error e)))))
-(list (handler-case (d) (resource-exhausted (e) 'exhausted)) (car answers) (> count 3000))"
+(list (handler-case (d) (resource-exhausted (e) 'exhausted)) (car answers) (> tries 3000))"
         ));
         assert_eq!(out, format!("(EXHAUSTED {answer} T)"), "{call}");
     }

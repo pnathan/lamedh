@@ -1,6 +1,7 @@
 ;;; Integers of a declared width (#821): S8 to U64 beside the plain integer, S64.
 ;;; run-skin.py runs this file on both implementations: they must print the same.
 ;; Each form, what it gives, and whether it set OVERFLOW.
+(setq *variable-lock* ()) ; this file redefines Core functions
 (defmacro show forms
   `(mapc (lambda (form)
            (clear-all-flags)

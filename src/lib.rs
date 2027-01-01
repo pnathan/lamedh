@@ -1358,6 +1358,10 @@ pub struct Symbol {
     /// cost for this field).  Set once at [`environment::SymbolTable::intern`]
     /// time; never changes afterwards.
     pub special_form: Option<SpecialForm>,
+    /// `true` once this symbol names a Core function: one the kernel or a file
+    /// of [`CORE_FILES`] defines. A program may replace its global value only
+    /// while `*variable-lock*` is off (#1163).
+    pub is_core: bool,
 }
 
 /// A `setq` target in compiled code: the symbol, plus its compile-time
@@ -4117,6 +4121,7 @@ impl From<bool> for LispVal {
                 is_dynamic: false,
                 proclaimed_at: 0,
                 special_form: None,
+                is_core: false,
             })))
         } else {
             LispVal::Nil
@@ -4738,7 +4743,9 @@ pub fn eval_module_source(
 ) -> Result<(), LispError> {
     // An embedded optional module required by name gets the same boot
     // treatment as the eager load (see `boot`).
-    let _embedded = boot::is_embedded_source(src).then(boot::EmbeddedLoad::enter);
+    let embedded = boot::embedded_filename(src);
+    let _embedded = embedded.map(|_| boot::EmbeddedLoad::enter());
+    let mut core = embedded.map(|file| (environment::CoreNames::new(env), file));
     let stripped = reader::strip_shebang(src);
     let mut rest = stripped;
     loop {
@@ -4751,7 +4758,12 @@ pub fn eval_module_source(
             env,
             env.reader_depth_limit(),
         ) {
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                if let Some((core, file)) = &mut core {
+                    core.loaded(file);
+                }
+                return Ok(());
+            }
             Ok(Some((expr, rem))) => match evaluator::eval(&expr, env) {
                 Ok(_) => rest = rem,
                 Err(e) => {
@@ -4772,12 +4784,12 @@ pub fn eval_module_source(
 
 /// Every embedded stdlib source text (the eager list, the Prelude, and the
 /// optional modules `require` can resolve).
-pub(crate) fn embedded_sources() -> impl Iterator<Item = &'static str> {
+pub(crate) fn embedded_sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     STDLIB_SOURCES
         .iter()
-        .map(|(_, s)| *s)
-        .chain(PRELUDE_SOURCES.iter().map(|(_, s)| *s))
-        .chain(OPTIONAL_MODULES.iter().map(|(_, _, s)| *s))
+        .chain(PRELUDE_SOURCES)
+        .copied()
+        .chain(OPTIONAL_MODULES.iter().map(|(_, file, s)| (*file, *s)))
 }
 
 /// Evaluate the embedded standard library into `env`.
@@ -4840,6 +4852,7 @@ fn load_stdlib_files(
     include: impl Fn(&str) -> bool,
 ) -> Result<(), LispError> {
     let _embedded = boot::EmbeddedLoad::enter();
+    let mut core = environment::CoreNames::new(env);
     for (filename, src) in STDLIB_SOURCES.iter().filter(|(f, _)| include(f)) {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("stdlib parse error in {filename}: {e}")))?;
@@ -4847,6 +4860,7 @@ fn load_stdlib_files(
             evaluator::eval(&expr, env)
                 .map_err(|e| LispError::Generic(format!("stdlib eval error in {filename}: {e}")))?;
         }
+        core.loaded(filename);
         if let Some((name, _, _)) = OPTIONAL_MODULES.iter().find(|(_, f, _)| f == filename) {
             let mark =
                 format!("($require-mark-loaded! (quote {name}) \"embedded (stdlib {filename})\")");
@@ -4883,6 +4897,7 @@ fn mark_prelude_loaded(env: &Shared<Environment>) -> Result<(), LispError> {
 /// want to load just the Prelude into an environment you already have.
 pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
     let _embedded = boot::EmbeddedLoad::enter();
+    let mut core = environment::CoreNames::new(env);
     for (filename, src) in PRELUDE_SOURCES {
         let exprs = reader::read_all(src, env)
             .map_err(|e| LispError::Generic(format!("prelude parse error in {filename}: {e}")))?;
@@ -4891,6 +4906,7 @@ pub fn load_prelude(env: &Shared<Environment>) -> Result<(), LispError> {
                 LispError::Generic(format!("prelude eval error in {filename}: {e}"))
             })?;
         }
+        core.loaded(filename);
     }
     mark_prelude_loaded(env)?;
     env.register_stdlib_intrinsics();
