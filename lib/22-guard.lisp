@@ -87,8 +87,8 @@ custom capabilities filtered through the same mask."
                OS-ENV OS-ENV-WRITE OS-PROCESS OS-SIGNAL))
         (held nil))
     (dolist (c all (append (reverse held)
-                           (filter #'capability-mask-allows-p
-                                   $custom-capabilities)))
+                           ($hyg-filter #'capability-mask-allows-p
+                                        $custom-capabilities)))
       (when (feature-enabled-p (princ-to-string c))
         (setq held (cons c held))))))
 

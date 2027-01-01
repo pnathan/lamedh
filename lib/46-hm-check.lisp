@@ -475,7 +475,7 @@ exact field-set match. Mirrors Infer::unify_fields_row."
                                  (princ-to-string (car entry)))))))
           fs)
     (let ((remainder (hm-sort-fields
-                      (filter (lambda (sf) (not (assoc (car sf) fs))) sfields))))
+                      ($hyg-filter (lambda (sf) (not (assoc (car sf) fs))) sfields))))
       (cond
         ((null tail)
          (if (null remainder)
@@ -518,8 +518,8 @@ closed record (REST = NIL) absorbs nothing. Mirrors Infer::unify_rows."
             (let ((other (assoc (car entry) fb)))
               (if other (hm-unify! state (cdr entry) (cdr other)) nil)))
           fa)
-    (let ((only-a (filter (lambda (e) (not (assoc (car e) fb))) fa))
-          (only-b (filter (lambda (e) (not (assoc (car e) fa))) fb)))
+    (let ((only-a ($hyg-filter (lambda (e) (not (assoc (car e) fb))) fa))
+          (only-b ($hyg-filter (lambda (e) (not (assoc (car e) fa))) fb)))
       (cond
         ((and (null ra) (null rb))
          (if (and (null only-a) (null only-b))
@@ -616,7 +616,7 @@ would sever the link. Mirrors Infer::generalize_avoiding."
          (blocked (reduce (lambda (acc v)
                             (hm-free-vars-into (hm-zonk state (list 'tvar v)) acc))
                           avoid nil)))
-    (list 'forall (filter (lambda (v) (not (member v blocked))) vars) z)))
+    (list 'forall ($hyg-filter (lambda (v) (not (member v blocked))) vars) z)))
 
 (defun hm-subst-vars (ty mapping)
   "Pure substitution: replace every (TVAR id) in TY per alist MAPPING
@@ -1863,8 +1863,8 @@ brand in checked code. An unquoted or unregistered brand degrades to ANY."
 
 (defun hm-owning-variant (ctor)
   "The declared (non-parametric) variant owning constructor brand CTOR."
-  (let ((hit (filter (lambda (n) (member ctor (hm-variant-ctors n)))
-                     (keys $hm-variants))))
+  (let ((hit ($hyg-filter (lambda (n) (member ctor (hm-variant-ctors n)))
+                          (keys $hm-variants))))
     (if hit (car hit) nil)))
 
 (defun hm-elab-variant-case (state tyenv args)
@@ -2211,8 +2211,8 @@ every ENCLOSING in-flight variable. Mirrors Cx::check_callee."
             (progn
               (remhash (gethash state 'assumptions) name)
               (sethash state 'avoid
-                       (filter (lambda (v) (not (member v own-vars)))
-                               (gethash state 'avoid)))
+                       ($hyg-filter (lambda (v) (not (member v own-vars)))
+                                    (gethash state 'avoid)))
               (if (null outcome)
                   (error "callee check failed")
                   (hm-generalize-avoiding state arrow (gethash state 'avoid)))))))))
@@ -3016,9 +3016,9 @@ constructor of a declared parametric variant, the back-reference is recorded
 
 (defun hm-generic-owner (ctor)
   "The parametric variant whose constructor list contains CTOR, or NIL."
-  (let ((hit (filter (lambda (n)
-                       (member ctor (hm-generic-ctors (hm-generic-def n))))
-                     (keys $hm-generics))))
+  (let ((hit ($hyg-filter (lambda (n)
+                            (member ctor (hm-generic-ctors (hm-generic-def n))))
+                          (keys $hm-generics))))
     (if hit (car hit) nil)))
 
 ;;; ---- kernel wrappers ------------------------------------------------------

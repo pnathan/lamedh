@@ -406,6 +406,14 @@ impl<T> SharedCell<T> {
     pub fn borrow_mut(&self) -> std::sync::RwLockWriteGuard<'_, T> {
         self.0.write().unwrap()
     }
+    /// The value, through an exclusive borrow; takes no lock.  Mirrors
+    /// `RefCell::get_mut`.  Works on a poisoned lock, so `Drop` can use it.
+    #[inline]
+    pub fn get_mut(&mut self) -> &mut T {
+        self.0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[cfg(feature = "arc-val")]
@@ -3283,59 +3291,145 @@ impl LispVal {
     }
 }
 
-/// A child the drop loop must unlink: a cons cell this value holds the last
+/// A child the drop loop must unlink: a container this value holds the last
 /// reference to. Dropping it in place would recurse into its own children.
 #[inline]
 fn drop_unlinks(child: &LispVal) -> bool {
-    matches!(child, LispVal::Cons(c) if Shared::strong_count(c) == 1)
+    match child {
+        LispVal::Cons(c) => Shared::strong_count(c) == 1,
+        LispVal::Struct(s) => Shared::strong_count(s) == 1,
+        LispVal::Error(e) => Shared::strong_count(e) == 1,
+        LispVal::Array(a) => Shared::strong_count(a) == 1,
+        LispVal::HashTable(h) => Shared::strong_count(h) == 1,
+        _ => false,
+    }
 }
 
-/// Dropping a cons cell takes constant native stack, whatever the shape of the
-/// structure it heads (#619). The derived drop recursed once per cell through
-/// both `car` and `cdr`, so freeing a long list or a deeply nested one used
-/// stack in proportion to its length or depth: under `wasm32`, where the host
-/// owns a stack of about 1 MiB, freeing a 10,000-element list trapped the
-/// instance, and on an 8 MiB native thread a 1,000,000-element list aborted
-/// the process. Here, cells whose last reference is being dropped are moved to
-/// a worklist and freed one at a time; the worklist holds one entry per
-/// pending branch, so a list needs no heap allocation. Other values, and cells
-/// still shared elsewhere, cost one discriminant test and one or two
-/// reference-count reads.
+/// Dropping a value takes constant native stack, whatever the shape of the
+/// cons cells, records, errors, arrays and hash tables it is made of (#619,
+/// #1162). The derived drop recursed once per level, so freeing a long list
+/// or a deeply nested value used stack in proportion to its length or depth:
+/// under `wasm32`, where the host owns a stack of about 1 MiB, freeing a
+/// 10,000-element list trapped the instance, and on an 8 MiB native thread a
+/// 1,000,000-element list aborted the process. Here, containers whose last
+/// reference is being dropped are moved to a worklist and freed one at a
+/// time; the worklist holds one entry per pending branch, so a list needs no
+/// heap allocation. Other values, and containers still shared elsewhere, cost
+/// one discriminant test and a few reference-count reads.
+///
+/// Closures and environments are not covered: they still drop recursively. So
+/// does a container a host holds a `Weak` to, which the worklist cannot empty.
 impl Drop for LispVal {
     #[inline]
     fn drop(&mut self) {
-        if let LispVal::Cons(c) = self
-            && Shared::strong_count(c) == 1
-            && (drop_unlinks(&c.cdr) || drop_unlinks(&c.car))
-        {
-            drop_cons_iteratively(self);
+        match self {
+            LispVal::Cons(c) => {
+                if Shared::strong_count(c) == 1
+                    && (drop_unlinks(&c.cdr) || drop_unlinks(&c.car))
+                    && Shared::weak_count(c) == 0
+                {
+                    drop_iteratively(self);
+                }
+            }
+            LispVal::Struct(s) => {
+                if Shared::strong_count(s) == 1
+                    && s.fields.iter().any(drop_unlinks)
+                    && Shared::weak_count(s) == 0
+                {
+                    drop_iteratively(self);
+                }
+            }
+            LispVal::Error(e) => {
+                if Shared::strong_count(e) == 1
+                    && drop_unlinks(&e.data)
+                    && Shared::weak_count(e) == 0
+                {
+                    drop_iteratively(self);
+                }
+            }
+            // `get_mut` needs the last reference, so no one holds a borrow.
+            LispVal::Array(a) => {
+                if let Some(cell) = Shared::get_mut(a)
+                    && cell.get_mut().iter().any(drop_unlinks)
+                {
+                    drop_iteratively(self);
+                }
+            }
+            LispVal::HashTable(h) => {
+                if let Some(cell) = Shared::get_mut(h)
+                    && cell
+                        .get_mut()
+                        .iter()
+                        .any(|(key, item)| drop_unlinks(key) || drop_unlinks(item))
+                {
+                    drop_iteratively(self);
+                }
+            }
+            _ => {}
         }
     }
 }
 
-/// The slow path of `Drop for LispVal`: `cell` is a cons this value holds the
-/// last reference to, with at least one child cons it holds the last
-/// reference to.
+/// The slow path of `Drop for LispVal`: `value` holds the last reference to
+/// a container with at least one child that [`drop_unlinks`].
 #[cold]
 #[inline(never)]
-fn drop_cons_iteratively(cell: &mut LispVal) {
-    let mut pending: smallvec::SmallVec<[LispVal; 8]> = smallvec::SmallVec::new();
-    pending.push(std::mem::replace(cell, LispVal::Nil));
-    while let Some(mut next) = pending.pop() {
-        if let LispVal::Cons(c) = &mut next
-            && let Some(pair) = Shared::get_mut(c)
-        {
-            let car = std::mem::replace(&mut pair.car, LispVal::Nil);
-            let cdr = std::mem::replace(&mut pair.cdr, LispVal::Nil);
-            for child in [cdr, car] {
-                if drop_unlinks(&child) {
-                    pending.push(child);
-                }
-                // Otherwise `child` is released here: shared, or not a cons.
-            }
+fn drop_iteratively(value: &mut LispVal) {
+    type Pending = smallvec::SmallVec<[LispVal; 8]>;
+    // Queue `child` if freeing it would recurse; otherwise release it here
+    // (it is shared, or not a container).
+    fn defer(pending: &mut Pending, child: LispVal) {
+        if drop_unlinks(&child) {
+            pending.push(child);
         }
-        // `next` now holds `(nil . nil)`, or was shared: dropping it does
-        // not recurse.
+    }
+    let mut pending = Pending::new();
+    pending.push(std::mem::replace(value, LispVal::Nil));
+    while let Some(mut next) = pending.pop() {
+        // `get_mut` is `None` when the value is shared or a host holds a
+        // `Weak` to it. `next` is then dropped as it is: `Drop` does not
+        // come back here for it, and its children start their own worklists.
+        match &mut next {
+            LispVal::Cons(c) => {
+                if let Some(pair) = Shared::get_mut(c) {
+                    let car = std::mem::replace(&mut pair.car, LispVal::Nil);
+                    let cdr = std::mem::replace(&mut pair.cdr, LispVal::Nil);
+                    defer(&mut pending, cdr);
+                    defer(&mut pending, car);
+                }
+            }
+            LispVal::Struct(s) => {
+                if let Some(obj) = Shared::get_mut(s) {
+                    for field in obj.fields.drain(..) {
+                        defer(&mut pending, field);
+                    }
+                }
+            }
+            LispVal::Error(e) => {
+                if let Some(obj) = Shared::get_mut(e) {
+                    let data = std::mem::replace(&mut obj.data, LispVal::Nil);
+                    defer(&mut pending, data);
+                }
+            }
+            LispVal::Array(a) => {
+                if let Some(cell) = Shared::get_mut(a) {
+                    let items = std::mem::take(cell.get_mut());
+                    for item in items {
+                        defer(&mut pending, item);
+                    }
+                }
+            }
+            LispVal::HashTable(h) => {
+                if let Some(cell) = Shared::get_mut(h) {
+                    for (key, item) in std::mem::take(cell.get_mut()) {
+                        defer(&mut pending, key);
+                        defer(&mut pending, item);
+                    }
+                }
+            }
+            _ => {}
+        }
+        // `next` is now empty, or was left alone above.
     }
 }
 

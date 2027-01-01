@@ -85,15 +85,15 @@ GETHASH cannot read is not one SETF should write (issue #797)."
 
 (defun remove (item lst)
   "Return LST without the elements EQUAL to ITEM (non-destructive)."
-  (filter (lambda (x) (not (equal x item))) lst))
+  ($hyg-filter (lambda (x) (not (equal x item))) lst))
 
 (defun count (item lst)
   "Number of elements of LST that are EQUAL to ITEM."
-  (length (filter (lambda (x) (equal x item)) lst)))
+  (length ($hyg-filter (lambda (x) (equal x item)) lst)))
 
 (defun count-if (pred lst)
   "Number of elements of LST satisfying PRED."
-  (length (filter pred lst)))
+  (length ($hyg-filter pred lst)))
 
 (defun $copy-list*-aux (lst acc)
   (if (consp lst)

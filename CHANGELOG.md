@@ -18,6 +18,18 @@
   unmetered, in a child as in any fence.
 - **`(clone-interpreter)` under a small fuel budget no longer ends the process
   (#783).** Loading the library no longer spends the caller's fuel.
+- **Freeing a deeply nested value no longer ends the process (#1162).** Cons
+  cells were already freed in constant native stack; records, errors, arrays
+  and hash tables now are too. Before, dropping a long chain of records, such
+  as `(some (some ...))`, overflowed the stack and aborted, also under
+  `--sandbox`. Closures and environments still drop recursively. With the
+  `arc-val` feature, `SharedCell` gains `get_mut`.
+- **A program may define its own `filter` without breaking the library
+  (#1163).** Library functions called the global `filter`, so a program's own
+  definition with another argument order broke `http:serve`, `remove-if`,
+  `remove`, `count-if`, `defrecord` and others. They now call a private alias,
+  `$hyg-filter`. Other library names are still looked up at the call, so
+  redefining them can still affect library code (#794, #1071).
 - **A size a program asks for is an error when it cannot be had, not an abort
   (#801).** `(spaces n)` and `(os-random-bytes* n)` signal an error above
   16,777,216, the ceiling of `array`. `read-file-section`, `port-read-bytes*`

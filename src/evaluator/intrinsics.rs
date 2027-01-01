@@ -97,6 +97,8 @@ pub(crate) const STDLIB_INTRINSICS: &[(&str, Intrinsic, usize)] = &[
     ("$HYG-CONSP", Intrinsic::Consp, 1),
     ("$HYG-NULL", Intrinsic::Null, 1),
     ("$HYG-EQUAL", Intrinsic::Equal, 2),
+    // The alias library functions call (lib/13-functional.lisp).
+    ("$HYG-FILTER", Intrinsic::Filter, 2),
 ];
 
 /// True iff `lambda` has exactly `arity` fixed parameters and no `&rest`.

@@ -140,7 +140,7 @@ Destructure with VARIANT-CASE (exhaustive) or MATCH #S patterns."
 
 (defun $variant-clause-ctors (clauses)
   (mapcar #'car
-          (filter (lambda (c) (not (eq (car c) 'else))) clauses)))
+          ($hyg-filter (lambda (c) (not (eq (car c) 'else))) clauses)))
 
 (defun $variant-check-exhaustive (clauses)
   "Error unless the ctor clauses cover their variant or an ELSE is present.
@@ -150,8 +150,8 @@ The variant is identified from the first constructor clause's brand."
          (variant (if covered (condense-get (car covered) "condense.variant") nil)))
     (if (or has-else (null variant))
         t
-        (let ((missing (filter (lambda (c) (not (member c covered)))
-                               (condense-get variant "condense.ctors"))))
+        (let ((missing ($hyg-filter (lambda (c) (not (member c covered)))
+                                    (condense-get variant "condense.ctors"))))
           (if (null missing)
               t
               (error (concat "variant-case over "
@@ -241,8 +241,8 @@ the clauses are exhaustive now, or the full (erroring) check when not."
     (cond
       ((or has-else (null covered)) nil)
       ((and variant
-            (filter (lambda (c) (not (member c covered)))
-                    (condense-get variant "condense.ctors")))
+            ($hyg-filter (lambda (c) (not (member c covered)))
+                         (condense-get variant "condense.ctors")))
        `($variant-check-exhaustive ',clauses))
       (t `($variant-still-exhaustive ',(car covered) ',variant
                                      ',(if variant (condense-get variant "condense.ctors") nil)

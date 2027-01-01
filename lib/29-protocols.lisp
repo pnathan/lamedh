@@ -91,7 +91,7 @@ DEFINSTANCE adds typed instances. The name is rebound to the dispatcher.
 (:dispatch n) selects the argument position that drives dispatch --
 fn-first protocols like MAP dispatch on 1; the default is 0."
   (let* ((name (car x))
-         (dispatch-section (assoc ':dispatch (filter #'consp (cdr x))))
+         (dispatch-section (assoc ':dispatch ($hyg-filter #'consp (cdr x))))
          (idx (if dispatch-section (cadr dispatch-section) 0))
          ;; errorset-wrapped: (value) when bound, () when not.
          (prior (errorset name)))
@@ -238,6 +238,9 @@ instance calls (fn key value)."
                         f (string->list s))
                ""))
 
+;; Library callers of the alias get the generic FILTER too (#1163).
+(def $hyg-filter filter)
+
 ;;; ---- ref, put!, copy: the access protocols ----------------------------------
 ;;;
 ;;; One vocabulary over the per-type access zoo (fetch/gethash/nth/elt/
@@ -333,7 +336,7 @@ named protocol."
   "Assert TYPE implements every named protocol: returns the per-protocol
 report ((protocol . status)...) or errors naming the failures."
   (let* ((report (mapcar (lambda (p) ($implements-status type p)) protocols))
-         (bad (filter (lambda (r) (not (eq (cdr r) 'instance))) report)))
+         (bad ($hyg-filter (lambda (r) (not (eq (cdr r) 'instance))) report)))
     (if (null bad)
         report
         (error (concat "implements!: " (princ-to-string type)
